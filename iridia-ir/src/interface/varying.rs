@@ -195,6 +195,11 @@ pub struct D3dSignature {
 pub struct VaryingProvenance {
     /// The D3D signature address of the varying; `None` for a source that has none.
     pub d3d: Option<D3dSignature>,
+    /// The reader proved this input has no overlapping declaration and cannot be reached by input indexing.
+    /// This is stronger than a zero signature read mask. Unknown evidence is false; only an unused
+    /// generic vertex input with this proof may be omitted from the emitted entry interface.
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    pub input_undeclared: bool,
 }
 
 /// One interface variable: a value passed between stages (or between a stage and the pipeline), one per label. D3D
@@ -999,6 +1004,7 @@ mod tests {
                     mask: 0b1100,
                     read_write_mask: 0b1100,
                 }),
+                ..Default::default()
             },
         };
         assert_eq!(
