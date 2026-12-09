@@ -128,6 +128,7 @@ fn program() -> Program {
     });
     let cb_global = module.global_variables.iter().next().unwrap().0;
     Program {
+        precision: Default::default(),
         module,
         stage: Stage::Pixel,
         entry: "main".into(),

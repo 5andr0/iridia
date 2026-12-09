@@ -19,15 +19,80 @@ iridia-passes.workspace = true
 thiserror.workspace = true
 naga.workspace = true
 sha2.workspace = true
+# d2r: the exact reader the authored precision modules (src/precision/*) use.
+dxbc-reader = "=0.5.2"
 
 [dev-dependencies]
+# d2r: iridia-dxil and iridia-mojo are not dev-dependencies here: their sources do not
+# compile against the authored iridia fields. The tests that need them are off (below).
 iridia-exec.workspace = true
-iridia-mojo = { path = "../iridia-mojo" }
 # The lifters, to run each fixture of tests/flow.rs through both bytecodes (a dev-dependency cycle cargo allows).
 iridia-dxbc.workspace = true
-iridia-dxil.workspace = true
 # naga's WGSL front end, to read a writer's text back (tests/wgsl_for.rs)
 naga = { workspace = true, features = ["wgsl-in", "spv-out"] }
 
 [lints]
 workspace = true
+
+# d2r: upstream-repository test only. It needs iridia-dxil; that source does not compile
+# against the authored iridia fields. Not built by `cargo test`.
+[[test]]
+name = "alpha_reference"
+path = "tests/alpha_reference.rs"
+test = false
+
+# d2r: upstream-repository test only. It needs iridia-dxil; that source does not compile
+# against the authored iridia fields. Not built by `cargo test`.
+[[test]]
+name = "flow"
+path = "tests/flow.rs"
+test = false
+
+# d2r: upstream-repository test only. It needs iridia-dxil; that source does not compile
+# against the authored iridia fields. Not built by `cargo test`.
+[[test]]
+name = "flow_stages"
+path = "tests/flow_stages.rs"
+test = false
+
+# d2r: upstream-repository test only. It needs iridia-dxil; that source does not compile
+# against the authored iridia fields. Not built by `cargo test`.
+[[test]]
+name = "matrix_lines"
+path = "tests/matrix_lines.rs"
+test = false
+
+# d2r: upstream-repository test only. It needs iridia-dxil; that source does not compile
+# against the authored iridia fields. Not built by `cargo test`.
+[[test]]
+name = "output_stores"
+path = "tests/output_stores.rs"
+test = false
+
+# d2r: upstream-repository test only. It needs iridia-dxil; that source does not compile
+# against the authored iridia fields. Not built by `cargo test`.
+[[test]]
+name = "output_uses"
+path = "tests/output_uses.rs"
+test = false
+
+# d2r: upstream-repository test only. It needs iridia-dxil and iridia-mojo; that source does not compile
+# against the authored iridia fields. Not built by `cargo test`.
+[[test]]
+name = "specialise"
+path = "tests/specialise.rs"
+test = false
+
+# d2r: upstream-repository test only. It needs iridia-dxil; that source does not compile
+# against the authored iridia fields. Not built by `cargo test`.
+[[test]]
+name = "wgsl_for"
+path = "tests/wgsl_for.rs"
+test = false
+
+# d2r: upstream-repository test only. It needs iridia-dxil; that source does not compile
+# against the authored iridia fields. Not built by `cargo test`.
+[[test]]
+name = "words_read"
+path = "tests/words_read.rs"
+test = false

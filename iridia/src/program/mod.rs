@@ -34,7 +34,8 @@ mod text;
 mod validate;
 
 pub use io::{
-    EntryIo, FnItem, FunctionSig, IoItem, IoType, ItemList, entry_io, mesh_vertex_io, stage_functions,
+    EntryIo, FnItem, FunctionSig, IoItem, IoType, ItemList, entry_io, mesh_vertex_io,
+    stage_functions,
 };
 pub(crate) use validate::module_info;
 pub use validate::{Problem, validate};
@@ -48,7 +49,7 @@ use crate::{Interface, ResourceId, ShaderFormat, Stage};
 /// The version of the program representation: bumped when what a program means changes (a convention, a mode, how
 /// the module carries the interface). Each lifter's tests hash what it makes of its fixtures under this and its own version
 /// (`iridia::gate`), so a change that moves them without a bump of one of the two fails.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 7;
 
 /// Which way clip space's depth runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +141,8 @@ pub struct Provenance {
 /// A shader program: the module, and what the module cannot say.
 #[derive(Clone, Debug)]
 pub struct Program {
+    /// Immutable source inventory and ownership-qualified producer bindings.
+    pub precision: crate::precision::PrecisionReceipt,
     /// The naga module; it has exactly one entry point, or the functions of [`Program::stage`] when that stage has none.
     pub module: Module,
     /// The stage the program runs in.
@@ -183,7 +186,10 @@ pub enum Error {
 impl Program {
     /// The global a resource is bound as.
     pub fn global(&self, id: ResourceId) -> Option<Handle<naga::GlobalVariable>> {
-        self.bindings.iter().find(|(r, _)| *r == id).map(|(_, g)| *g)
+        self.bindings
+            .iter()
+            .find(|(r, _)| *r == id)
+            .map(|(_, g)| *g)
     }
 
     /// The resources the entry point never names: no expression it computes with refers to their global, once naga's

@@ -488,6 +488,15 @@ pub fn entry_io(interface: &Interface) -> Result<EntryIo, String> {
                     location(stage, output, v, at)
                 }
             };
+            // Allocate the original location before omitting an input, and keep source varying indices.
+            if stage == Stage::Vertex
+                && !output
+                && v.system.is_none()
+                && !v.used
+                && v.provenance.input_undeclared
+            {
+                continue;
+            }
             items.push(IoItem {
                 name,
                 ty: IoType::Value(carried(stage, output, v)),

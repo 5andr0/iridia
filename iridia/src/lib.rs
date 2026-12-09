@@ -66,7 +66,7 @@
 struct ReadmeExamples;
 // ... and those of the repository's README.
 #[cfg(doctest)]
-#[doc = include_str!("../../README.md")]
+#[doc = include_str!("../upstream-repository-README.md")]
 struct RepositoryReadmeExamples;
 
 pub mod blend;
@@ -80,6 +80,7 @@ mod limits;
 pub mod matrix;
 pub mod output_stores;
 pub mod output_uses;
+pub mod precision;
 mod program;
 mod reads;
 pub mod rt;

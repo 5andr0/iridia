@@ -3,7 +3,7 @@
 
 mod pipeline;
 
-pub use pipeline::{ClipVaryings, Pipeline, Written, wgsl_for};
+pub use pipeline::{ClipVaryings, Pipeline, Written, PreparedModule, prepare_module, wgsl_for};
 
 use crate::{Program, ProgramError as Error};
 
@@ -29,6 +29,10 @@ pub fn wgsl(program: &Program) -> Result<String, Error> {
 
 /// Whether WGSL has an entry point for the program's stage ([`wgsl`]'s refusal).
 fn writable(program: &Program) -> Result<(), Error> {
+    program.precision.require_unmapped_transform("WGSL emission pipeline").map_err(Error::Pipeline)?;
+    stage_supported(program)
+}
+fn stage_supported(program: &Program) -> Result<(), Error> {
     if crate::stage_functions(&program.interface)
         .map_err(Error::Invalid)?
         .is_some()
@@ -77,6 +81,7 @@ pub fn wgsl_functions(program: &Program) -> Result<String, Error> {
 /// is offered as WGSL ([`wgsl_functions`] refuses it).
 pub(crate) fn module_text(program: &Program) -> Result<String, Error> {
     let info = program.validated()?;
+    program.precision.require_unmapped_transform("WGSL module text").map_err(|detail|Error::Unsupported{writer:"wgsl",detail})?;
     naga::back::wgsl::write_string(&program.module, &info, naga::back::wgsl::WriterFlags::empty()).map_err(
         |e| Error::Unsupported {
             writer: "wgsl",

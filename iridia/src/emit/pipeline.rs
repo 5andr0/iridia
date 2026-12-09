@@ -73,24 +73,57 @@ pub struct Written {
 /// [`Error::Pipeline`].
 pub fn wgsl_for(program: &Program, pipeline: &Pipeline) -> Result<Written, Error> {
     super::writable(program)?;
+    let prepared = prepare_module(program,pipeline)?;
+    let info = module_info(&prepared.module).map_err(|e|Error::Pipeline(e.to_string()))?;
+    let text = naga::back::wgsl::write_string(&prepared.module,&info,naga::back::wgsl::WriterFlags::empty())
+      .map_err(|e|Error::Unsupported{writer:"wgsl",detail:e.to_string()})?;
+    Ok(Written{text,bindings:prepared.bindings,clip:prepared.clip,next_location:prepared.next_location,notes:prepared.notes})
+}
+/// Validated module and matching source receipt after the same pipeline transforms as WGSL.
+#[derive(Clone, Debug)]
+pub struct PreparedModule {
+    /// Prepared module. Any mutation invalidates its receipt and later reports.
+    pub module: naga::Module,
+    /// Exact matching source receipt.
+    pub precision: crate::precision::PrecisionReceipt,
+    /// Final resource bindings.
+    pub bindings: BTreeMap<ResourceId,(u32,u32)>,
+    /// Clip transport.
+    pub clip: Option<ClipVaryings>,
+    /// First unused interface location.
+    pub next_location: u32,
+    /// Existing pipeline approximation diagnostics.
+    pub notes: Vec<String>,
+}
+/// Prepare the pipeline without serializing through WGSL. Unsupported stages still refuse.
+pub fn prepare_module(program:&Program,pipeline:&Pipeline)->Result<PreparedModule,Error>{
+    super::stage_supported(program)?;
     program.validated()?;
+    let mut precision = program.precision.clone();
     let mut module = program.module.clone();
     let mut notes = Vec::new();
     rebind(program, &mut module, &pipeline.bindings)?;
+    precision = precision.unchanged_arithmetic(&program.module,&module,crate::precision::TransformKind::ResourceBindings).map_err(Error::Pipeline)?;
     if pipeline.single_samplers {
+        precision.require_unmapped_transform("sampler heap flattening dependency map").map_err(Error::Pipeline)?;
+        let pre_samplers = module.clone();
         let heaps = single_samplers(&mut module);
         if heaps > 0 {
             // A heap written as one sampler leaves its binding-array type in the module, and the writer declares
             // `enable wgpu_binding_array;` for every binding-array type there, used or not: a WGSL front end that does
             // not know the extension then refuses a program that has no binding array. Drop the unused types. Every
             // global, function and named type stays in its place, so the program's handles hold.
-            naga::compact::compact(&mut module, naga::compact::KeepUnused::Yes);
+            // Ordinary modules still transport their inventory through the actual map.
+            precision = precision.unchanged_arithmetic(&pre_samplers,&module,crate::precision::TransformKind::ResourceBindings).map_err(Error::Pipeline)?;
+            let (compacted, receipt, _) = precision.compact(&module,naga::compact::KeepUnused::Yes).map_err(Error::Pipeline)?;
+            module = compacted; precision = receipt;
             notes.push(format!(
                 "{heaps} sampler heap{} written as one sampler: every index reads the same sampler",
                 if heaps == 1 { "" } else { "s" }
             ));
         }
     }
+    let pre_interface = module.clone();
     let io = entry_io(&program.interface).map_err(Error::Invalid)?;
     let vertex = program.stage == Stage::Vertex;
     if !vertex && (pipeline.feeds.is_some() || pipeline.clip_varyings) {
@@ -114,12 +147,8 @@ pub fn wgsl_for(program: &Program, pipeline: &Pipeline) -> Result<Written, Error
             None => (None, next),
         }
     };
-    let info = module_info(&module).map_err(|e| Error::Pipeline(format!("the lowered module: {e}")))?;
-    let text = naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
-        .map_err(|e| Error::Unsupported {
-            writer: "wgsl",
-            detail: e.to_string(),
-        })?;
+    precision = precision.unchanged_arithmetic(&pre_interface,&module,crate::precision::TransformKind::Interface).map_err(Error::Pipeline)?;
+    module_info(&module).map_err(|e| Error::Pipeline(format!("the lowered module: {e}")))?;
     let bindings = program
         .bindings
         .iter()
@@ -128,8 +157,8 @@ pub fn wgsl_for(program: &Program, pipeline: &Pipeline) -> Result<Written, Error
             Some((*id, (b.group, b.binding)))
         })
         .collect();
-    Ok(Written {
-        text,
+    Ok(PreparedModule {
+        module, precision,
         bindings,
         clip,
         next_location,
@@ -330,14 +359,22 @@ fn outputs(
     notes: &mut Vec<String>,
 ) -> Result<(Option<ClipVaryings>, u32), Error> {
     let mut bindings: Vec<Binding> = io.results.iter().map(|r| r.binding.clone()).collect();
-    // the output's own value and the one its consumer reads it as, where they differ
-    let retyped: Vec<Option<(Value, Value)>> = match pipeline.feeds {
+    // the output's own value and the one its consumer reads it as, where they differ, and whether the consumer
+    // declares the output's input without reading any of its lanes
+    let (retyped, unread): (Vec<Option<(Value, Value)>>, Vec<bool>) = match pipeline.feeds {
         Some(consumer) => link(program, io, consumer, &mut bindings)?,
-        None => vec![None; bindings.len()],
+        None => (vec![None; bindings.len()], vec![false; bindings.len()]),
     };
-    let padded = retyped
-        .iter()
-        .flatten()
+    // the retypes a consumer can observe: an input it declares but never reads still takes the output's location
+    // and type (WebGPU links a location only between values of one type), but no value it reads changes, so no note
+    let observed = || {
+        retyped
+            .iter()
+            .zip(&unread)
+            .filter(|(_, unread)| !**unread)
+            .filter_map(|(retype, _)| retype.as_ref())
+    };
+    let padded = observed()
         .filter(|(from, to)| to.width > from.width)
         .count();
     if padded > 0 {
@@ -349,9 +386,7 @@ fn outputs(
     }
     // the other retypes: fewer lanes than written (the output's first ones are passed on), and another scalar kind (the
     // same bits)
-    let narrowed = retyped
-        .iter()
-        .flatten()
+    let narrowed = observed()
         .filter(|(from, to)| to.width < from.width)
         .count();
     if narrowed > 0 {
@@ -361,7 +396,7 @@ fn outputs(
         ));
     }
     let mut kinds: BTreeMap<(ScalarType, ScalarType), usize> = BTreeMap::new();
-    for (from, to) in retyped.iter().flatten() {
+    for (from, to) in observed() {
         if from.scalar != to.scalar {
             let count = kinds.entry((from.scalar, to.scalar)).or_default();
             *count = count.saturating_add(1);
@@ -505,13 +540,14 @@ fn outputs(
             }),
         }
     }
+    let new_span = relayout(module, &mut new_members, span)?;
     let name = module.types[old].name.clone();
     let new = module.types.insert(
         Type {
             name: name.clone(),
             inner: TypeInner::Struct {
                 members: new_members,
-                span,
+                span: new_span,
             },
         },
         Span::UNDEFINED,
@@ -673,6 +709,40 @@ fn naga_scalar(s: ScalarType) -> Result<naga::Scalar, Error> {
 }
 
 /// The type of `width` lanes of `scalar`: the scalar itself for one.
+/// The rebuilt result structure's offsets and span. Members keep their offsets while they still fit: each starts at
+/// or after the end of the one before, and the last ends within the span. A retype that makes a member larger than
+/// the room before the next one (an output its consumer reads with more lanes, packed with the output after it)
+/// would overlap it; then every member is laid out again, in order, at its type's alignment (WGSL's memory layout).
+/// A result structure is not host-shareable, so its offsets only keep its members apart.
+fn relayout(module: &naga::Module, members: &mut [StructMember], span: u32) -> Result<u32, Error> {
+    let gctx = module.to_ctx();
+    let mut end = 0u32;
+    let mut fits = true;
+    for m in members.iter() {
+        fits &= m.offset >= end;
+        end = m.offset.saturating_add(module.types[m.ty].inner.size(gctx));
+    }
+    if fits && end <= span {
+        return Ok(span);
+    }
+    let mut layouter = naga::proc::Layouter::default();
+    layouter
+        .update(gctx)
+        .map_err(|e| Error::Pipeline(format!("the result structure's layout: {e}")))?;
+    let mut offset = 0u32;
+    let mut alignment = naga::proc::Alignment::ONE;
+    for m in members.iter_mut() {
+        let layout = layouter[m.ty];
+        m.offset = layout.alignment.round_up(offset);
+        offset = m
+            .offset
+            .checked_add(layout.size)
+            .ok_or_else(|| Error::Pipeline("the result structure's layout overflows".into()))?;
+        alignment = alignment.max(layout.alignment);
+    }
+    Ok(alignment.round_up(offset))
+}
+
 fn value_type(module: &mut naga::Module, scalar: naga::Scalar, width: Width) -> Handle<Type> {
     let inner = match width.vector_size() {
         None => TypeInner::Scalar(scalar),
@@ -682,14 +752,17 @@ fn value_type(module: &mut naga::Module, scalar: naga::Scalar, width: Width) -> 
 }
 
 /// Link a vertex program's result `bindings` to `consumer`'s inputs (see [`Pipeline::feeds`]). Returns, per result
-/// member, its value and the one the consumer reads it as, where they differ.
+/// member, its value and the one the consumer reads it as, where they differ, and whether the consumer declares
+/// the member's input but reads none of its lanes.
+#[allow(clippy::type_complexity)]
 fn link(
     program: &Program,
     io: &EntryIo,
     consumer: &Interface,
     bindings: &mut [Binding],
-) -> Result<Vec<Option<(Value, Value)>>, Error> {
+) -> Result<(Vec<Option<(Value, Value)>>, Vec<bool>), Error> {
     let mut retyped = vec![None; bindings.len()];
+    let mut unread = vec![false; bindings.len()];
     let wanted = entry_io(consumer).map_err(|e| Error::Pipeline(format!("the consumer: {e}")))?;
     let mut consumed = vec![false; bindings.len()];
     let mut next = 0u32;
@@ -736,6 +809,12 @@ fn link(
         if let Some(taken) = consumed.get_mut(k) {
             *taken = true;
         }
+        if let Some(slot) = unread.get_mut(k) {
+            *slot = argument
+                .varyings
+                .iter()
+                .all(|&v| consumer.inputs.get(v).is_some_and(|input| !input.used));
+        }
         if let (Some(IoType::Value(from)), IoType::Value(to)) = (io.results.get(k).map(|r| r.ty), argument.ty)
             && from != to
         {
@@ -754,7 +833,7 @@ fn link(
             next = next.saturating_add(1);
         }
     }
-    Ok(retyped)
+    Ok((retyped, unread))
 }
 
 /// A pixel program's inputs for `clips` and a discard before each return where one is negative. `next` is the first

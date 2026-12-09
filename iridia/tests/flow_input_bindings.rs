@@ -18,6 +18,7 @@ fn varying(name: &str, scalar: ScalarType, width: u8, system: Option<SystemValue
 
 fn vertex() -> Program {
     Program {
+        precision: Default::default(),
         module: naga::front::wgsl::parse_str(
             "struct Out { @location(0) @interpolate(perspective) uv: vec2<f32>,
                 @builtin(position) position: vec4<f32> }

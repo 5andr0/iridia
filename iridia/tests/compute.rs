@@ -110,6 +110,7 @@ fn program(size: [u32; 3]) -> Program {
         .expect("the module finishes");
     let words = module.global_variables.iter().nth(1).unwrap().0;
     Program {
+        precision: Default::default(),
         module,
         stage: Stage::Compute,
         entry: "main".into(),

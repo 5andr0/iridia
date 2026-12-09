@@ -77,6 +77,9 @@ pub(crate) fn module_info(module: &naga::Module) -> Result<naga::valid::ModuleIn
 /// Check `program`: naga's validation of its module, then the program rules. Every problem found is returned.
 pub fn validate(program: &Program) -> Result<naga::valid::ModuleInfo, Vec<Problem>> {
     let mut problems = Vec::new();
+    if let Err(detail) = program.precision.validate(&program.module, program.provenance.source_hash.as_deref()) {
+        problems.push(Problem::Program(detail));
+    }
     let info = match module_info(&program.module) {
         Ok(info) => Some(info),
         Err(text) => {

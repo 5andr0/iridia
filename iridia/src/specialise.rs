@@ -597,6 +597,7 @@ pub fn feature_words(source: &Program, known: &Words) -> Result<Words, String> {
 /// value it could not evaluate): a specialisation never returns a decision it was given unmade. A result is validated before it is returned. The
 /// original bytes, interface and lift are not changed.
 pub fn specialise(source: &Program, words: &Words) -> Result<Specialised, String> {
+    source.precision.require_unmapped_transform("specialise")?;
     let info = source
         .validate()
         .map_err(|p| format!("invalid source program: {p:?}"))?;
