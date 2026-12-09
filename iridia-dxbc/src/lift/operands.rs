@@ -131,7 +131,7 @@ impl Lift<'_> {
     }
 
     /// The register's four raw lanes as a `vec4<u32>`.
-    fn reg_value(&mut self, op: &Operand) -> Result<Val> {
+    pub(super) fn reg_value(&mut self, op: &Operand) -> Result<Val> {
         match op.register {
             Register::Temp => {
                 let Some(&local) = self.temps.get(self.index_of(op, 0)?.base as usize) else {
@@ -411,6 +411,7 @@ impl Lift<'_> {
             other => return self.refuse(format!("a destination operand of register type {other:?}")),
         };
         if mask == 15 {
+            self.record_exact_store(pointer,v.expr,&lanes)?;
             self.b.store(pointer, v);
         } else {
             for (j, lane) in lanes.iter().enumerate() {
@@ -419,6 +420,7 @@ impl Lift<'_> {
                     base: pointer,
                     index: u32::from(*lane),
                 });
+                self.record_exact_store(target,component.expr,&[*lane])?;
                 self.b.store(target, component);
             }
         }

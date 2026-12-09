@@ -20,6 +20,8 @@
 //!   views are not lifted`); nothing is approximated silently, and what is approximated is a note on the program.
 
 mod body;
+mod precision;
+pub use precision::PrecisionDiagnostic;
 mod compute;
 mod io;
 mod operands;
@@ -38,7 +40,7 @@ use dxbc_reader::decode::{Decoded, decode};
 
 /// The version of the lifter: bumped when what it produces for the same bytecode changes, so a cache keyed by the
 /// bytecode's hash knows what is stale; gated by `tests/versions.rs` (the lifted fixtures hashed under it, `iridia::gate`).
-pub const LIFTER_VERSION: u32 = 10;
+pub const LIFTER_VERSION: u32 = 32;
 
 /// Lift a DXBC container's program: Shader Model 4 or 5, any stage. Every instruction or declaration the lifter does
 /// not carry (and every container that holds no such program) is an `Err` naming the word and the reason.
@@ -52,7 +54,43 @@ pub fn lift(bytes: &[u8]) -> Result<Program> {
 pub fn lift_with(bytes: &[u8], bound: &iridia::BoundSizes) -> Result<Program> {
     let mut program = lift_program(bytes, bound)?;
     program.provenance.source_hash = Some(iridia::source_hash(bytes));
+    program
+        .precision
+        .seal_initial(&program.module, program.provenance.source_hash.as_deref())
+        .map_err(|s| error(0, s))?;
+    program
+        .precision
+        .validate(&program.module, program.provenance.source_hash.as_deref())
+        .map_err(|s| error(0, s))?;
     Ok(program)
+}
+
+/// Inspect the complete decoded inventory without lowering. Inner errors retain typed source diagnostics.
+pub fn precision_inventory(
+    bytes: &[u8],
+) -> Result<std::result::Result<iridia::precision::PrecisionReceipt, PrecisionDiagnostic>> {
+    let directory = crate::parts(bytes)?;
+    let code = directory
+        .iter()
+        .find(|c| matches!(&c.kind, b"SHDR" | b"SHEX"))
+        .ok_or_else(|| error(0, "missing shader code chunk"))?;
+    if code.data.len() % 4 != 0 || code.data.len() > 4_194_304 {
+        return Err(error(0, "invalid code length"));
+    }
+    let words: Vec<u32> = code
+        .data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b))
+        .collect();
+    let decoded = decode(&words).map_err(crate::read)?;
+    Ok(precision::inventory(
+        &decoded,
+        &words,
+        code.kind,
+        iridia::source_hash(bytes),
+    ))
 }
 
 fn lift_program(bytes: &[u8], bound: &iridia::BoundSizes) -> Result<Program> {
@@ -75,10 +113,22 @@ fn lift_program(bytes: &[u8], bound: &iridia::BoundSizes) -> Result<Program> {
         return Err(error(1, "program exceeds word budget"));
     }
     let decoded = decode(&words).map_err(crate::read)?;
+    let receipt = precision::inventory(&decoded, &words, code.kind, iridia::source_hash(bytes))
+        .map_err(|d| error(d.record.as_ref().map_or(0, |r| r.word), format!("{d:?}")))?;
     let stage = crate::reflection::stage_of(decoded.kind);
     let mut setup = setup::Setup::new(bytes, &decoded, stage)?;
     setup.bind_sizes(bound)?;
+    if setup.sigs.is_some() && receipt.is_precision_bearing() {
+        return Err(error(
+            0,
+            format!(
+                "PreciseReceiptRemapUnavailable: stage function/phase lifecycle; {:?}",
+                receipt.records()
+            ),
+        ));
+    }
     let mut lift = Lift::new(&decoded, stage, setup)?;
+    lift.precision = receipt;
     if let Some(sigs) = lift.setup.sigs.clone() {
         for sig in &sigs {
             lift.run_function(sig)?;
@@ -116,6 +166,7 @@ enum FrameKind {
 
 /// The state of one lift.
 struct Lift<'a> {
+    precision: iridia::precision::PrecisionReceipt,
     b: Builder,
     decoded: &'a Decoded,
     stage: Stage,
@@ -216,6 +267,7 @@ impl<'a> Lift<'a> {
         let interface = self.setup.interface.clone();
         limit_notes.extend(iridia::interface_notes(&interface));
         Ok(Program {
+            precision: self.precision,
             module,
             stage: self.stage,
             entry: "main".into(),

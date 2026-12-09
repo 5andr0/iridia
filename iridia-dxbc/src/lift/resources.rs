@@ -536,6 +536,31 @@ impl Lift<'_> {
         };
         let (gather, depth_ref, level) = match name {
             "sample" => (None, None, SampleLevel::Auto),
+            "sample_l" if t.depth => {
+                // 1121: D3D `sample_l` of a depth-format SRV with a non-comparison sampler reads the stored depth
+                // as the float view (d, 0, 0, 1). naga's depth class takes an integer level, so only an immediate
+                // +0.0 level (exactly level 0) on a non-precise, offset-free Texture2DArray sample whose picked
+                // lanes all read x is admitted; any other level, lane or form is refused.
+                let level = ins.operand(4)?;
+                let zero = level.register == dxbc_reader::decode::Register::Immediate
+                    && level.modifier == 0
+                    && level.immediate == [0; 4];
+                let x_only = lanes_of(mask).iter().all(|l| match ins.operand(2).map(|o| o.selection) {
+                    Ok(Selection::Swizzle(s)) => super::operands::of_four(s, *l) == 0,
+                    Ok(Selection::Scalar(c)) => c == 0,
+                    _ => false,
+                });
+                let plain = ins.precise_mask() == 0
+                    && matches!(ins.sample_offset(), None | Some([0, 0, 0]))
+                    && t.dim == naga::ImageDimension::D2
+                    && t.arrayed;
+                if !(zero && x_only && plain) {
+                    return self.refuse(
+                        "sample_l of a depth texture other than an immediate +0.0 level of a plain Texture2DArray read in x",
+                    );
+                }
+                (None, None, SampleLevel::Exact(self.b.lit_i(0).expr))
+            }
             "sample_l" => (
                 None,
                 None,
@@ -576,6 +601,7 @@ impl Lift<'_> {
         };
         let image = self.resource_pointer(image, ins.operand(2)?)?;
         let sampler = self.resource_pointer(sampler, ins.operand(3)?)?;
+        let lod648=if let SampleLevel::Exact(h)=&level{Some(*h)}else{None};
         let expr = self.b.app(E::ImageSample {
             image,
             sampler,
@@ -608,6 +634,7 @@ impl Lift<'_> {
             };
         }
         let picked = self.pick(result, ins.operand(2)?, mask);
+        if ins.precise_mask()!=0{let lod=Val{expr:lod648.ok_or_else(||crate::error(ins.word,"Sample648ExactLodRequired"))?,kind:Kind::F,width:Width::One};self.bind_producer(ins,picked,&[coordinate,lod],0,&[0],false)?;}
         self.write(ins.operand(0)?, picked, ins.saturate)
     }
 
@@ -630,6 +657,15 @@ impl Lift<'_> {
         let all = self.read_lanes(ins.operand(1)?, &[0, 1, 2, 3], Kind::I)?;
         let cl: Vec<u8> = n.lanes().collect();
         let coordinate = self.b.swizzle(all, &cl);
+        // `ld_aoffimmi(u,v,w)`: the immediate texel offset is added to the integer address before the load (925).
+        let coordinate = match ins.sample_offset() {
+            Some(o) if o != [0, 0, 0] => {
+                let parts: Vec<Val> = o.iter().take(usize::from(n)).map(|&c| self.b.lit_i(c)).collect();
+                let offset = if let [only] = parts[..] { only } else { self.b.compose(&parts) };
+                self.b.binary(naga::BinaryOperator::Add, coordinate, offset)
+            }
+            _ => coordinate,
+        };
         let array_index = arrayed.then(|| self.b.lane(all, n.get()).expr);
         let level = (!t.multi).then(|| self.b.lane(all, 3).expr);
         let sample = if ins.name() == "ld_ms" {
@@ -825,6 +861,7 @@ impl Lift<'_> {
         let two = self.b.lit_u(2);
         let word = self.b.binary(Bo::ShiftRight, offset, two);
         let result = self.load_words(g, word, ins.operand(2)?, mask)?;
+        if ins.precise_mask()!=0 { let positions=(0..result.width.get()).collect::<Vec<_>>();self.bind_producer(ins,result,&[offset],0,&positions,false)?; }
         self.write(ins.operand(0)?, result, false)
     }
 

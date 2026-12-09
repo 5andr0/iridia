@@ -574,6 +574,7 @@ impl Lift<'_> {
         let interface = self.setup.interface.clone();
         limit_notes.extend(iridia::interface_notes(&interface));
         Ok(Program {
+            precision: self.precision,
             module,
             stage,
             entry: "main".into(),

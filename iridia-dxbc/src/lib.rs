@@ -56,7 +56,7 @@ struct ReadmeExamples;
 
 mod lift;
 mod reflection;
-pub use lift::{LIFTER_VERSION, lift, lift_with};
+pub use lift::{LIFTER_VERSION, PrecisionDiagnostic, precision_inventory, lift, lift_with};
 pub use reflection::{reflection, resource_reflection, signatures, varying};
 
 /// A DXBC program or container refused or unreadable: the word it is at and why ([`iridia::Refusal`]).

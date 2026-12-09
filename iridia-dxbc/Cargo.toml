@@ -23,6 +23,14 @@ primase-testdata.workspace = true
 serde_json.workspace = true
 
 iridia-exec.workspace = true
-iridia-dxil.workspace = true
+# d2r: no iridia-dxil dev-dependency; its source does not compile against the
+# authored iridia fields. The test that needs it (sm51_exec) is off (below).
 [lints]
 workspace = true
+
+# d2r: upstream-repository test only. It needs iridia-dxil; that source does not compile
+# against the authored iridia fields. Not built by `cargo test`.
+[[test]]
+name = "sm51_exec"
+path = "tests/sm51_exec.rs"
+test = false

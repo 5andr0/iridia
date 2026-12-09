@@ -18,6 +18,7 @@ fn kind_of(s: ScalarType) -> Kind {
 impl<'a> Lift<'a> {
     pub(super) fn new(decoded: &'a Decoded, stage: Stage, setup: Setup) -> Result<Self> {
         let mut lift = Lift {
+            precision: Default::default(),
             b: Builder::new(),
             decoded,
             stage,

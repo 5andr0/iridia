@@ -25,6 +25,7 @@ impl Lift<'_> {
                 break;
             }
             self.word = ins.word;
+            self.precision.visit(ins.word);
             let name = ins.name();
             self.instruction(ins, name).map_err(|mut e| {
                 if !e.detail.starts_with(name) {
@@ -70,6 +71,19 @@ impl Lift<'_> {
         self.write(ins.operand(0)?, r, false)
     }
     /// A comparison whose result is D3D's mask: all ones where it holds.
+    /// Whether both sources of a two-source instruction read the same register, lanes and modifier.
+    fn same_operands(ins: &Instruction) -> bool {
+        matches!((ins.operand(1), ins.operand(2)), (Ok(a), Ok(b)) if format!("{a:?}") == format!("{b:?}"))
+    }
+    /// D3D `ne x, x` (true exactly for NaN lanes) and `eq x, x` (false exactly for NaN lanes), on the bits.
+    fn nan_self_compare(&mut self, ins: &Instruction, ne: bool) -> Result<()> {
+        let mask = self.dest_mask(ins.operand(0)?);
+        let a = self.read(ins.operand(1)?, mask, Kind::F)?;
+        let nan = self.b.is_nan(a);
+        let c = if ne { nan } else { self.b.unary(Uo::LogicalNot, nan) };
+        let r = self.b.mask_of(c);
+        self.write(ins.operand(0)?, r, false)
+    }
     fn compare(&mut self, ins: &Instruction, kind: Kind, op: Bo) -> Result<()> {
         let mask = self.dest_mask(ins.operand(0)?);
         let a = self.read(ins.operand(1)?, mask, kind)?;
@@ -88,6 +102,7 @@ impl Lift<'_> {
     }
 
     fn instruction(&mut self, ins: &Instruction, name: &str) -> Result<()> {
+        if ins.precise_mask() != 0 { return self.precise_instruction(ins); }
         use Bo::*;
         // the operands are read by position below: `dxbc_reader::decode` has checked their count against the opcode's format
         match name {
@@ -141,8 +156,7 @@ impl Lift<'_> {
                 let a = self.read(ins.operand(1)?, mask, Kind::F)?;
                 let b = self.read(ins.operand(2)?, mask, Kind::F)?;
                 let c = self.read(ins.operand(3)?, mask, Kind::F)?;
-                let p = self.b.binary(Multiply, a, b);
-                let r = self.b.binary(Add, p, c);
+                let r = self.b.math(Mf::Fma, &[a, b, c]);
                 self.write(ins.operand(0)?, r, ins.saturate)?;
             }
             "dp2" | "dp3" | "dp4" => {
@@ -224,6 +238,11 @@ impl Lift<'_> {
                     }
                 }
             }
+            // light1124: `eq x, x` / `ne x, x` is the source's NaN test (D3D: `ne` is true for a NaN lane,
+            // `eq` false). Compilers that assume finite math fold `x != x` to false and `x == x` to true
+            // (the original bloom downsample NaN guard vanished on a real GPU), so the test is written
+            // on the bits like `Builder::is_nan`. Other operand pairs keep the plain comparison.
+            "eq" | "ne" if Self::same_operands(ins) => self.nan_self_compare(ins, name == "ne")?,
             "eq" => self.compare(ins, Kind::F, Equal)?,
             "ne" => self.compare(ins, Kind::F, NotEqual)?,
             "lt" => self.compare(ins, Kind::F, Less)?,
@@ -261,12 +280,12 @@ impl Lift<'_> {
             }
             "imul" | "umul" => {
                 let signed = name == "imul";
-                let (a, b) = (
+                let (whole_a, whole_b) = (
                     self.read_whole(ins.operand(2)?, Kind::U)?,
                     self.read_whole(ins.operand(3)?, Kind::U)?,
                 );
                 if ins.operand(0)?.register != Register::Null {
-                    let (a, b) = (self.lanes(a, ins.operand(0)?), self.lanes(b, ins.operand(0)?));
+                    let (a, b) = (self.lanes(whole_a, ins.operand(0)?), self.lanes(whole_b, ins.operand(0)?));
                     let mut high = self.b.mul_high_unsigned(a, b);
                     if signed {
                         // the signed high word is the unsigned one less each operand where the other is negative
@@ -282,7 +301,7 @@ impl Lift<'_> {
                         high = self.b.binary(Subtract, high, from_b);
                     }
                     if ins.operand(1)?.register != Register::Null {
-                        let (la, lb) = (self.lanes(a, ins.operand(1)?), self.lanes(b, ins.operand(1)?));
+                        let (la, lb) = (self.lanes(whole_a, ins.operand(1)?), self.lanes(whole_b, ins.operand(1)?));
                         let low = self.b.binary(Multiply, la, lb);
                         self.write(ins.operand(0)?, high, false)?;
                         self.write(ins.operand(1)?, low, false)?;
@@ -290,7 +309,7 @@ impl Lift<'_> {
                         self.write(ins.operand(0)?, high, false)?;
                     }
                 } else if ins.operand(1)?.register != Register::Null {
-                    let (la, lb) = (self.lanes(a, ins.operand(1)?), self.lanes(b, ins.operand(1)?));
+                    let (la, lb) = (self.lanes(whole_a, ins.operand(1)?), self.lanes(whole_b, ins.operand(1)?));
                     let low = self.b.binary(Multiply, la, lb);
                     self.write(ins.operand(1)?, low, false)?;
                 }
@@ -723,6 +742,7 @@ impl Lift<'_> {
     /// `ubfe` and `ibfe`: extract `width` bits from bit `offset`, counts taken in the low five bits; where the field
     /// reaches past bit 31 the rest of the word is taken.
     fn extract_bits(&mut self, ins: &Instruction, unsigned: bool) -> Result<()> {
+        if ins.precise_mask() != 0 { return self.precise_instruction(ins); }
         use Bo::*;
         let mask = self.dest_mask(ins.operand(0)?);
         let width = self.read(ins.operand(1)?, mask, Kind::U)?;
